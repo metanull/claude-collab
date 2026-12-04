@@ -37,7 +37,8 @@ $configPath = Join-Path $SkillDir 'collab.config.json'
 if (-not (Test-Path $configPath)) { Report 'FAIL' 'settings file collab.config.json' 'missing: run Install-Collab.ps1'; "--- $script:fail FAIL"; exit $script:fail }
 $s = Get-Content $configPath -Raw | ConvertFrom-Json
 $Alias = $s.Alias; $Owner = $s.Owner; $Admin = $s.Admin
-Check 'settings: Alias, HostAddress, Owner, Admin' { [bool]($s.Alias -and $s.HostAddress -and $s.Owner -and $s.Admin) }
+$HostName = if ($s.HostName) { $s.HostName } else { $Alias }
+Check 'settings: Alias, Owner, Admin' { [bool]($s.Alias -and $s.Owner -and $s.Admin) }
 Check 'settings: Mac, WiredInterface, WindowsAdapter (Wake-on-LAN)' { [bool]($s.Mac -and $s.WiredInterface -and $s.WindowsAdapter) }
 Check 'OpenSSH client' { [bool](Get-Command ssh -ErrorAction SilentlyContinue) }
 foreach ($account in $Owner, $Admin) {
@@ -51,12 +52,33 @@ foreach ($account in $Owner, $Admin) {
     }
 }
 $config = Join-Path $SshDir 'config'
-foreach ($suffix in '', '-admin', '-sites') {
+$aliases = [ordered]@{ '' = $HostName; '-admin' = $HostName; '-sites' = $HostName }
+if ($s.CableNetwork) { $aliases['.cable'] = "$Alias.cable"; $aliases['-admin.cable'] = "$Alias.cable" }
+foreach ($suffix in $aliases.Keys) {
     $name = "$Alias$suffix"
     Check "SSH alias <Alias>$suffix exists" { (Test-Path $config) -and ((Get-Content $config -Raw) -match "(?m)^\s*Host\s+$([regex]::Escape($name))\s*$") }
-    Check "SSH alias <Alias>$suffix points to the configured address" {
-        $current = ((ssh -F $config -G $name 2>$null) -match '^hostname ') -replace '^hostname ', '' | Select-Object -First 1
-        if ($current -ne $s.HostAddress) { throw 'HostName differs from HostAddress in collab.config.json' } else { $true }
+    Check "SSH alias <Alias>$suffix points to $(if ($suffix -like '*.cable') { '<Alias>.cable' } else { '<HostName>' }), shared host key entry" {
+        $g = ssh -F $config -G $name 2>$null
+        $current = ($g -match '^hostname ') -replace '^hostname ', '' | Select-Object -First 1
+        if ($current -ne $aliases[$suffix]) { throw "HostName is $current, expected $($aliases[$suffix])" }
+        if (-not ($g -match "^hostkeyalias $([regex]::Escape($Alias))$")) { throw "no HostKeyAlias $Alias" }
+        $true
+    }
+}
+Check 'name <HostName> resolves to an IPv4 address' {
+    $a = @([Net.Dns]::GetHostAddresses($HostName) | Where-Object AddressFamily -eq InterNetwork)
+    if (-not $a) { throw 'no IPv4 address (machine asleep or off? -Wake)' }
+    $true
+}
+if ($s.CableNetwork) {
+    $cableMine = Get-CollabCableAddress $s.CableNetwork 1; $cablePeer = Get-CollabCableAddress $s.CableNetwork 2
+    Check 'wired adapter has the cable address (Set-CollabCable.ps1)' {
+        $a = @(Get-NetIPAddress -InterfaceAlias $s.WindowsAdapter -AddressFamily IPv4 -ErrorAction Stop)
+        if (-not ($a | Where-Object { $_.IPAddress -eq $cableMine -and $_.PrefixLength -eq [int]($s.CableNetwork -split '/')[1] })) { throw 'other address' }
+        $true
+    }
+    Check 'name <Alias>.cable resolves to the Ubuntu end of the cable (hosts file)' {
+        @([Net.Dns]::GetHostAddresses("$Alias.cable") | ForEach-Object IPAddressToString) -contains $cablePeer
     }
 }
 Check 'SSH alias <Alias>-sites forwards port 80' { [bool]((ssh -F $config -G "$Alias-sites" 2>$null) -match '^localforward .*:80 ') }
@@ -89,6 +111,18 @@ if (-not $script:reachable) {
 }
 Check 'SSH login as the admin account (<Alias>-admin)' { (Remote "$Alias-admin" 'whoami') -eq $Admin }
 Check 'admin account has passwordless sudo' { (Remote "$Alias-admin" 'sudo -n whoami') -eq 'root' }
+function Test-Port([string]$target, [int]$port) {
+    $c = [Net.Sockets.TcpClient]::new([Net.Sockets.AddressFamily]::InterNetwork)
+    try { $c.ConnectAsync($target, $port).Wait(5000) -and $c.Connected } catch { $false } finally { $c.Dispose() }
+}
+$targets = [ordered]@{ '<HostName>' = $HostName }
+if ($s.CableNetwork) { $targets['<Alias>.cable'] = "$Alias.cable" }
+foreach ($t in $targets.Keys) {
+    Check "remote desktop port 3389 open on $t" { Test-Port $targets[$t] 3389 }
+}
+if ($s.CableNetwork) {
+    Check 'SSH login over the cable (<Alias>.cable), from this PC''s cable address' { (Remote "$Alias.cable" 'echo ${SSH_CONNECTION%% *}') -eq $cableMine }
+}
 Check 'owner has NO passwordless sudo' { (Remote $Alias 'sudo -n true 2>/dev/null && echo yes || echo no') -eq 'no' }
 Check 'admin account cannot enter the owner''s home' { (Remote "$Alias-admin" "test -r `"`$(getent passwd $Owner | cut -d: -f6)`" && echo yes || echo no") -eq 'no' }
 Check 'Wake-on-LAN armed on the wired port (Wake-on: g)' {

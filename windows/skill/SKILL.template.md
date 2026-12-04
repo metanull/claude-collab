@@ -28,6 +28,8 @@ when the task is about the machine rather than the note channel, and keep it up 
   everything in `~/claude-collab/`.
 - `ssh {{ALIAS}}-admin`: account `{{ADMIN}}`, key only, `sudo -n` works (NOPASSWD: ALL). It cannot enter the owner's home
   without sudo.
+- `ssh {{ALIAS}}.cable` / `ssh {{ALIAS}}-admin.cable`: the same two accounts over the direct cable (when it is set up:
+  faster, and independent of the home network). All aliases share one host key entry.
 - `ssh -N {{ALIAS}}-sites`: tunnel only, this PC's port 80 to the machine's own `127.0.0.1:80`. Use
   `Start-MwnfTunnel.ps1` / `Stop-MwnfTunnel.ps1` rather than the bare command.
 - Wake-on-LAN: `Send-WoL.ps1` in this folder. The magic packet must leave through the Windows adapter that shares a

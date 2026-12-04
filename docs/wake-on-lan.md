@@ -60,7 +60,8 @@ test machine had.
   sometimes delayed by a minute (`systemd-sleep: Failed to freeze unit 'user.slice'`) and then completed normally. Wait
   before concluding that the machine did not suspend. Cause not investigated; unrelated to Wake-on-LAN.
 - **Link-local addresses on a direct cable.** With no DHCP server on the cable both ends get link-local addresses.
-  That is enough for the magic packet and for ping; in our setup SSH was used over the home network instead.
+  That is enough for the magic packet and for ping, but the addresses change and cannot be named: a fixed pair is
+  better, see [direct-cable.md](direct-cable.md).
 
 ## Undo
 
