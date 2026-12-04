@@ -2,6 +2,7 @@
 # Shared note folder, local config file and collab skill for the owner account. No root needed.
 #
 #   bash install-collab.sh [--host NAME] [--iface IFACE] [--profile PROFILE] [--from NETWORKS] [--admin-account NAME]
+#                          [--lan NETWORKS] [--cable NETWORK]
 #   bash install-collab.sh --undo      # remove the installed skill (notes and config file are kept)
 #   bash install-collab.sh --dry-run   # with the same arguments: print what would be done, change nothing
 #
@@ -13,6 +14,10 @@
 #                    profile active on the interface). Example: PROFILE (see `nmcli con show`)
 #   --from           networks the admin key is accepted from. Example: 192.0.2.0/24,198.51.100.0/24
 #   --admin-account  the key-only admin account. Default: claude
+#   --lan            home networks allowed to reach SSH, RDP and file sharing (setup-firewall.sh).
+#                    Example: 192.0.2.0/24
+#   --cable          the direct cable's network, /30 or wider: the other machine takes its first address, this
+#                    one the second (setup-cable.sh). Example: 198.51.100.0/30
 #
 # Run it as the account that will run Claude Code (example: owner). Started through sudo, it switches
 # back to the account that called sudo.
@@ -29,7 +34,7 @@
 set -euo pipefail
 export LC_ALL=C
 
-usage() { sed -n '2,28p' "$0" | sed 's/^# \{0,1\}//'; }
+usage() { sed -n '2,33p' "$0" | sed 's/^# \{0,1\}//'; }
 
 UNDO=0; DRY=0
 declare -A ARG=()
@@ -41,6 +46,8 @@ while [[ $# -gt 0 ]]; do
         --profile)       ARG[WOL_PROFILE]="${2:?--profile needs a value}"; shift ;;
         --from)          ARG[ADMIN_FROM]="${2:?--from needs a value}"; shift ;;
         --admin-account) ARG[ADMIN_ACCOUNT]="${2:?--admin-account needs a value}"; shift ;;
+        --lan)           ARG[LAN_FROM]="${2:?--lan needs a value}"; shift ;;
+        --cable)         ARG[CABLE_NETWORK]="${2:?--cable needs a value}"; shift ;;
         --undo)    UNDO=1 ;;
         --dry-run) DRY=1 ;;
         -h|--help) usage; exit 0 ;;
@@ -63,7 +70,7 @@ DIR="$HOME/claude-collab"
 SKILL="$HOME/.claude/skills/collab"
 CONF_DIR="$HOME/.config/claude-collab"
 CONF="$CONF_DIR/config"
-KEYS=(UBUNTU_HOST WOL_IFACE WOL_PROFILE ADMIN_ACCOUNT ADMIN_FROM)
+KEYS=(UBUNTU_HOST WOL_IFACE WOL_PROFILE ADMIN_ACCOUNT ADMIN_FROM LAN_FROM CABLE_NETWORK)
 
 run() { if [[ $DRY -eq 1 ]]; then echo "   would run: $*"; else "$@"; fi; }
 cfg_get() { [[ -r "$CONF" ]] && sed -n "s/^$1=//p" "$CONF" | head -n 1; return 0; }
@@ -98,6 +105,9 @@ fi
 [[ "${V[WOL_PROFILE]}" =~ ^[[:print:]]*$ ]]           || { echo "Invalid --profile value." >&2; exit 2; }
 [[ "${V[ADMIN_ACCOUNT]}" =~ ^[a-z_][a-z0-9_-]{0,30}$ ]] || { echo "Invalid --admin-account value." >&2; exit 2; }
 [[ "${V[ADMIN_FROM]}" =~ ^[A-Za-z0-9.:/*?!,_-]*$ ]]   || { echo "Invalid --from value." >&2; exit 2; }
+[[ "${V[LAN_FROM]}" =~ ^[0-9./,]*$ ]]                 || { echo "Invalid --lan value (IPv4 networks, comma-separated)." >&2; exit 2; }
+[[ -z "${V[CABLE_NETWORK]}" || "${V[CABLE_NETWORK]}" =~ ^([0-9]{1,3}\.){3}[0-9]{1,3}/([12][0-9]|30)$ ]] \
+                                                      || { echo "Invalid --cable value (one IPv4 network, /30 or wider)." >&2; exit 2; }
 V[OWNER]=$(id -un)
 
 # {{KEY}} -> value; an empty value is shown as "(not set)".
@@ -111,7 +121,7 @@ render() {
 echo "== 1. Config file $CONF"
 for k in "${KEYS[@]}"; do echo "   $k=${V[$k]}"; done
 if [[ $DRY -eq 1 ]]; then
-    echo "   would write these 5 lines (mode 600)"
+    echo "   would write these ${#KEYS[@]} lines (mode 600)"
 else
     install -d -m 700 "$CONF_DIR"
     TMP=$(mktemp "$CONF_DIR/config.XXXXXX")

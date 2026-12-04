@@ -5,7 +5,9 @@ Date every statement you add, and check before relying on an old one: addresses 
 
 ## The machine
 
-- Name `{{ALIAS}}`, address for SSH `{{HOST_ADDRESS}}`.
+- Name `{{ALIAS}}`; on the home network it is reached as `{{HOST_NAME}}` (resolved at each connection).
+- Direct cable: network `{{CABLE_NETWORK}}`; this PC takes its first address, the machine its second, named `{{ALIAS}}.cable`
+  in this PC's hosts file.
 - Wired port `{{WIRED_INTERFACE}}`, MAC `{{MAC}}`: the Wake-on-LAN target. It shares a cable or segment with this PC's
   `{{WINDOWS_ADAPTER}}` adapter.
 - (record here: what else the machine is and runs, which addresses answer SSH and which do not)
@@ -33,6 +35,14 @@ Date every statement you add, and check before relying on an old one: addresses 
 - Before suspending or powering off remotely, check `ssh {{ALIAS}}-admin "sudo -n ethtool {{WIRED_INTERFACE}} | grep Wake-on:"`
   shows `g`. If it shows `d` the machine cannot be woken remotely and needs its power button.
 - (record here: wake from suspend / from power-off tested? how long until ping and SSH answer?)
+
+## Remote desktop and files
+
+- GNOME Remote Login (RDP, port 3389), set up by the Ubuntu side's `setup-remote-desktop.sh`; the `.rdp` files come from
+  `windows\setup\New-CollabRdp.ps1` of the repository (`{{ALIAS}}.rdp`, `{{ALIAS}}.cable.rdp`). The RDP password is the
+  user's, set on the machine with `grdctl --system rdp set-credentials`: never ask for it, type it or store it.
+- Files: `scp` / `sftp` with the SSH aliases; Windows file sharing (SMB, port 445) when the machine has Samba shares.
+- (record here: certificate fingerprint and date, shares, what was tested)
 
 ## Web sites served by the machine
 

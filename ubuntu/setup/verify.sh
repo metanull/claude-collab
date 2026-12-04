@@ -24,12 +24,15 @@
 #   --from     expected source networks of the admin key. Default: ADMIN_FROM; if neither is set,
 #              any from="..." restriction passes. Example: 192.0.2.0/24,198.51.100.0/24
 #
+# The cable address, firewall and certificate checks use CABLE_NETWORK and LAN_FROM of the config
+# file; they are SKIP when those are not set.
+#
 # As the owner without sudo, the root-only checks are SKIP. As the admin account (which has
 # `sudo -n`) or as root, everything is checked; pass --owner then.
 set -uo pipefail
 export LC_ALL=C
 
-usage() { sed -n '2,28p' "$0" | sed 's/^# \{0,1\}//'; }
+usage() { sed -n '2,31p' "$0" | sed 's/^# \{0,1\}//'; }
 die() { echo "FAIL usage: $1"; exit 2; }
 
 IFACE=""; PROFILE=""; OWNER=""; ACCOUNT=""; FROM=""; STRICT=0
@@ -93,7 +96,7 @@ oneline() { tr '\n\t' '  ' | sed 's/  */ /g; s/^ //; s/ $//'; }
 render() {
     local s k v
     s=$(<"$1")
-    for k in UBUNTU_HOST WOL_IFACE WOL_PROFILE ADMIN_ACCOUNT ADMIN_FROM; do v=$(cfg_get "$k"); s=${s//"{{$k}}"/"${v:-(not set)}"}; done
+    for k in UBUNTU_HOST WOL_IFACE WOL_PROFILE ADMIN_ACCOUNT ADMIN_FROM LAN_FROM CABLE_NETWORK; do v=$(cfg_get "$k"); s=${s//"{{$k}}"/"${v:-(not set)}"}; done
     s=${s//"{{OWNER}}"/"$OWNER"}
     printf '%s\n' "$s"
 }
@@ -225,6 +228,76 @@ fi
 # ---- SSH server -----------------------------------------------------------------------------
 if ss -ltn 2>/dev/null | grep -Eq '[:.]22[[:space:]]'; then PASS sshd-listening "a service listens on TCP port 22"
 else FAIL sshd-listening "nothing listens on TCP port 22"; fi
+
+# ---- direct cable, name, firewall, remote desktop (only what the config file asks for) ----------
+CABLE=$(cfg_get CABLE_NETWORK); LAN=$(cfg_get LAN_FROM)
+host_of() {
+    local a b c d len=${1#*/} n
+    IFS=. read -r a b c d <<<"${1%/*}"
+    n=$(( ((a << 24) | (b << 16) | (c << 8) | d) & ((0xFFFFFFFF << (32 - len)) & 0xFFFFFFFF) ))
+    n=$(( n + $2 ))
+    echo "$(( (n >> 24) & 255 )).$(( (n >> 16) & 255 )).$(( (n >> 8) & 255 )).$(( n & 255 ))"
+}
+if [[ -z "$CABLE" ]]; then
+    SKIP cable-address "no CABLE_NETWORK in the config file"
+else
+    want="$(host_of "$CABLE" 2)/${CABLE#*/}"
+    v=$(ip -4 -o addr show dev "$IFACE" 2>/dev/null | awk '{print $4}' | xargs)
+    if [[ "$v" == "$want" ]]; then PASS cable-address "$IFACE has $v only"
+    else FAIL cable-address "$IFACE has '${v:-no IPv4 address}', expected $want only (setup-cable.sh)"; fi
+fi
+
+AV=/etc/avahi/avahi-daemon.conf
+if [[ ! -r "$AV" ]]; then
+    SKIP avahi "$AV not found"
+else
+    bad=""
+    grep -Eq '^use-ipv6=no$' "$AV" || bad+=" use-ipv6"
+    grep -Eq '^publish-aaaa-on-ipv4=no$' "$AV" || bad+=" publish-aaaa-on-ipv4"
+    grep -Eq "^deny-interfaces=(.*,)?$IFACE(,.*)?$" "$AV" || bad+=" deny-interfaces"
+    if [[ -z "$bad" ]]; then PASS avahi "the name is announced with IPv4 only, not on $IFACE"
+    else FAIL avahi "not set in $AV:$bad (setup-avahi.sh)"; fi
+fi
+
+if [[ -z "$LAN$CABLE" ]]; then
+    SKIP firewall "no LAN_FROM or CABLE_NETWORK in the config file"
+elif [[ $ROOT -eq 0 ]]; then
+    SKIP firewall "ufw status needs root"
+else
+    st=$("${R[@]}" ufw status 2>/dev/null)
+    missing=""
+    if ! head -n 1 <<<"$st" | grep -q 'Status: active'; then FAIL firewall "ufw is not active"
+    else
+        IFS=, read -r -a nets <<<"$LAN"
+        for p in 22 3389 445; do
+            for n in "${nets[@]}"; do grep -Eq "^$p/tcp +ALLOW( IN)? +$n( |$)" <<<"$st" || missing+=" $p<-$n"; done
+            [[ -z "$CABLE" ]] || grep -Eq "^$p/tcp on $IFACE +ALLOW( IN)? +$CABLE( |$)" <<<"$st" || missing+=" $p<-$CABLE"
+        done
+        for p in 22 3389; do grep -Eq "^$p/tcp \(v6\) +REJECT( IN)? +Anywhere \(v6\)" <<<"$st" || missing+=" $p-v6-reject"; done
+        if [[ -z "$missing" ]]; then PASS firewall "SSH, RDP and SMB allowed from ${LAN:-}${LAN:+ and }${CABLE:+$CABLE on $IFACE}, IPv6 refused"
+        else FAIL firewall "missing rules:$missing (setup-firewall.sh)"; fi
+    fi
+fi
+
+if ! command -v grdctl >/dev/null; then
+    SKIP remote-desktop "gnome-remote-desktop not installed"
+else
+    en=$(systemctl is-enabled gnome-remote-desktop.service 2>/dev/null); ac=$(systemctl is-active gnome-remote-desktop.service 2>/dev/null)
+    port=closed; ss -ltn 2>/dev/null | grep -Eq '[:.]3389[[:space:]]' && port=open
+    if [[ "$en" == enabled && "$ac" == active && $port == open ]]; then PASS remote-desktop "service enabled and active, TCP port 3389 open"
+    else FAIL remote-desktop "service ${en:-?}/${ac:-?}, TCP port 3389 $port (setup-remote-desktop.sh)"; fi
+    CRT="$(getent passwd gnome-remote-desktop | cut -d: -f6)/.local/share/gnome-remote-desktop/rdp-tls.crt"
+    if [[ $ROOT -eq 0 ]]; then
+        SKIP remote-desktop-cert "the certificate is readable by root only"
+    else
+        names=$("${R[@]}" openssl x509 -in "$CRT" -noout -ext subjectAltName 2>/dev/null | tail -n +2 | xargs)
+        missing=""
+        for n in "DNS:$HOST_NAME" "DNS:$HOST_NAME.cable"; do [[ ", $names," == *", $n,"* ]] || missing+=" $n"; done
+        if [[ -z "$names" ]]; then FAIL remote-desktop-cert "no certificate at $CRT"
+        elif [[ -z "$missing" ]]; then PASS remote-desktop-cert "$names"
+        else FAIL remote-desktop-cert "has '$names', missing$missing (setup-remote-desktop.sh --renew)"; fi
+    fi
+fi
 
 echo "SUMMARY pass=$pass fail=$fail skip=$skip"
 if [[ $fail -gt 0 || ( $STRICT -eq 1 && $skip -gt 0 ) ]]; then exit 1; fi
